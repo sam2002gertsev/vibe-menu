@@ -228,7 +228,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/") {
-      return json({ ok: true, service: "VIBE PROMOTER", mode: "d1-guest-tracking-v1" });
+      return json({ ok: true, service: "VIBE PROMOTER", mode: "d1-guest-tracking-v1", database_binding: Boolean(env.DB) });
     }
 
     if (request.method !== "POST" || url.pathname !== "/telegram") {
