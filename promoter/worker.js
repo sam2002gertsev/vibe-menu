@@ -369,7 +369,8 @@ function adminKeyboard() {
     inline_keyboard: [
       [{ text: "📊 Сводка", callback_data: "admin:summary" }],
       [{ text: "✍️ Контент и идеи", callback_data: "admin:content" }],
-      [{ text: "📅 Афиша и события", callback_data: "admin:events" }],\n      [{ text: "📢 Публикации", callback_data: "admin:publish" }],
+      [{ text: "📅 Афиша и события", callback_data: "admin:events" }],
+      [{ text: "📢 Публикации", callback_data: "admin:publish" }],
       [{ text: "📩 Обращения гостей", callback_data: "admin:requests" }],
       [{ text: "⚙️ Настройки", callback_data: "admin:settings" }],
     ],
