@@ -62,6 +62,59 @@ async function saveGuestRequest(env, message) {
   return requestId;
 }
 
+async function saveContentDraft(env, title, body) {
+  const result = await env.DB.prepare(
+    "INSERT INTO content_ideas (title, body, content_type, status) VALUES (?, ?, 'post', 'draft')"
+  ).bind(title, body).run();
+  return result.meta?.last_row_id;
+}
+
+async function sendContentList(env, chatId) {
+  const rows = await env.DB.prepare(
+    "SELECT id, title, body, status, created_at FROM content_ideas ORDER BY id DESC LIMIT 10"
+  ).all();
+  if (!rows.results?.length) {
+    await telegram(env, "sendMessage", {
+      chat_id: chatId,
+      text: "Черновиков пока нет. Создай первый командой:\n/draft Заголовок | Текст публикации",
+      reply_markup: { inline_keyboard: [[{ text: "⬅️ В панель владельца", callback_data: "admin:home" }]] },
+    });
+    return;
+  }
+  for (const item of rows.results) {
+    const status = item.status === "approved" ? "Одобрен владельцем" : item.status === "published" ? "Опубликован" : "Черновик";
+    const body = item.body || "";
+    await telegram(env, "sendMessage", {
+      chat_id: chatId,
+      text: `✍️ Черновик #${item.id}\nСтатус: ${status}\n\n${item.title}\n\n${body.slice(0, 2500)}`,
+      reply_markup: {
+        inline_keyboard: [
+          ...(item.status === "draft" ? [[{ text: "✅ Одобрить текст", callback_data: `content:approve:${item.id}` }]] : []),
+          [{ text: "⬅️ В контент и идеи", callback_data: "admin:content" }],
+        ],
+      },
+    });
+  }
+}
+
+async function updateContentStatus(env, callback) {
+  if (!isAdmin(env, callback.from?.id)) {
+    await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Нет доступа", show_alert: true });
+    return;
+  }
+  const parts = (callback.data || "").split(":");
+  const id = Number(parts[2]);
+  if (!Number.isInteger(id) || parts[1] !== "approve") return;
+  await env.DB.prepare(
+    "UPDATE content_ideas SET status = 'approved', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'draft'"
+  ).bind(id).run();
+  await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Черновик одобрен" });
+  await telegram(env, "sendMessage", {
+    chat_id: callback.message.chat.id,
+    text: `Черновик #${id} одобрен. Он сохранён, но не опубликован.`,
+  });
+}
+
 async function sendRequestsList(env, chatId) {
   const rows = await env.DB.prepare(
     "SELECT id, telegram_id, message, status, created_at FROM guest_requests ORDER BY id DESC LIMIT 10"
@@ -221,6 +274,11 @@ async function handleAdminCallback(env, callback) {
     return;
   }
 
+  if (callback.data === "admin:content:list") {
+    await sendContentList(env, chatId);
+    return;
+  }
+
   const page = pages[callback.data];
   if (page) {
     await telegram(env, "sendMessage", {
@@ -236,6 +294,10 @@ async function handleAdminCallback(env, callback) {
 async function handleCallback(env, callback) {
   if (typeof callback.data === "string" && callback.data.startsWith("req:")) {
     await updateRequestStatus(env, callback);
+    return;
+  }
+  if (typeof callback.data === "string" && callback.data.startsWith("content:")) {
+    await updateContentStatus(env, callback);
     return;
   }
   if (typeof callback.data === "string" && callback.data.startsWith("admin:")) {
@@ -267,6 +329,39 @@ async function handleMessage(env, message) {
 
   if (text === "/start" || text.startsWith("/start ")) {
     await sendGuestStart(env, chatId, message.from?.first_name || "");
+    return;
+  }
+
+  if (text.startsWith("/draft")) {
+    if (!isAdmin(env, message.from?.id)) {
+      await telegram(env, "sendMessage", { chat_id: chatId, text: "Создавать черновики может только владелец." });
+      return;
+    }
+    const payload = text.slice(6).trim();
+    const separator = payload.indexOf("|");
+    if (separator < 1 || !payload.slice(separator + 1).trim()) {
+      await telegram(env, "sendMessage", {
+        chat_id: chatId,
+        text: "Формат команды:\\n/draft Заголовок | Полный текст публикации",
+      });
+      return;
+    }
+    const title = payload.slice(0, separator).trim();
+    const body = payload.slice(separator + 1).trim();
+    if (title.length > 180 || body.length > 3500) {
+      await telegram(env, "sendMessage", { chat_id: chatId, text: "Слишком длинный заголовок или текст. Сократи и попробуй снова." });
+      return;
+    }
+    try {
+      const id = await saveContentDraft(env, title, body);
+      await telegram(env, "sendMessage", {
+        chat_id: chatId,
+        text: `✅ Черновик #${id} сохранён в базе.\n\nОн ещё не одобрен и нигде не опубликован.`,
+        reply_markup: { inline_keyboard: [[{ text: "📂 Открыть черновики", callback_data: "admin:content:list" }]] },
+      });
+    } catch (error) {
+      await telegram(env, "sendMessage", { chat_id: chatId, text: "Не удалось сохранить черновик. Проверь подключение D1." });
+    }
     return;
   }
 
