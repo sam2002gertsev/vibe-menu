@@ -65,7 +65,7 @@ async function getRealSummary(env) {
     `Действий сегодня: ${activity?.count ?? 0}`,
     "",
     "Выручка и посещения заведения пока не подключены к источнику данных.",
-  ].join("\\n");
+  ].join("\n");
 }
 \nfunction isAdmin(env, userId) {
   return Boolean(env.ADMIN_TELEGRAM_ID) &&
