@@ -65,7 +65,7 @@ const catalogGroups=[
  ['Лимонад','lemonadeNew','Лимонады']
 ];
 const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-document.getElementById('menu-categories').innerHTML=catalogGroups.map(g=>'<button class="cat" onclick="openPanel(\''+g[1]+'\')"><b>'+g[2]+'</b><small>'+catalogItems.filter(x=>x[0]===g[0]).length+' позиций</small></button>').join('');
+document.getElementById('menu-categories').innerHTML='<button class="cat" onclick="openPanel(\'hookah\')"><b>Кальяны</b><small>9 позиций</small></button>'+catalogGroups.map(g=>'<button class="cat" onclick="openPanel(\''+g[1]+'\')"><b>'+g[2]+'</b><small>'+catalogItems.filter(x=>x[0]===g[0]).length+' позиций</small></button>').join('');
 document.getElementById('catalog-panels').innerHTML=catalogGroups.map(g=>{
  const rows=catalogItems.filter(x=>x[0]===g[0]).map(x=>'<div class="row"><div class="name">'+(x[4]?'<img class="product-photo" loading="lazy" src="'+esc(x[4])+'" alt="'+esc(x[1])+'">':'')+esc(x[1])+'</div><div class="price">'+(x[3]?'<span class="vol">'+esc(x[3])+'</span>':'')+Number(x[2]).toLocaleString('ru-RU')+' ₽</div></div>').join('');
  return '<section id="'+g[1]+'" class="panel"><button class="back" onclick="home()">← Меню</button><div class="section-title">'+g[2]+'</div>'+rows+'</section>';
