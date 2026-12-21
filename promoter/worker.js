@@ -251,7 +251,7 @@ async function handleAdminCallback(env, callback) {
       title: await getRealSummary(env),
     },
     "admin:content": {
-      title: "✍️ КОНТЕНТ И ИДЕИ\n\nЗдесь будет рабочее место для контент-плана, идей и черновиков.\n\nНа следующем этапе добавим создание черновиков и твоё подтверждение перед публикацией.",
+      title: "✍️ КОНТЕНТ И ИДЕИ\n\nСоздание черновика: отправь команду\n/draft Заголовок | Текст публикации\n\nЧерновик сохранится в базе. Одобрение меняет только статус — публикации автоматически нет.",
     },
     "admin:events": {
       title: "📅 АФИША И СОБЫТИЯ\n\nЗдесь будет управление календарём мероприятий VIBE и текстами анонсов.\n\nПубликации пока не выполняются.",
@@ -285,7 +285,10 @@ async function handleAdminCallback(env, callback) {
       chat_id: chatId,
       text: page.title,
       reply_markup: {
-        inline_keyboard: [[{ text: "⬅️ В панель владельца", callback_data: "admin:home" }]],
+        inline_keyboard: [
+          ...(callback.data === "admin:content" ? [[{ text: "📂 Мои черновики", callback_data: "admin:content:list" }]] : []),
+          [{ text: "⬅️ В панель владельца", callback_data: "admin:home" }],
+        ],
       },
     });
   }
