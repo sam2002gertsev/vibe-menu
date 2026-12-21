@@ -149,6 +149,13 @@ async function sendEventsList(env, chatId) {
   }
 }
 
+async function updateEvent(env, id, title, startsAt, description) {
+  const result = await env.DB.prepare(
+    "UPDATE events SET title = ?, starts_at = ?, description = ?, status = 'draft', updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+  ).bind(title, startsAt, description, id).run();
+  return result.meta?.changes || 0;
+}
+
 async function updateEventStatus(env, callback) {
   if (!isAdmin(env, callback.from?.id)) {
     await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Нет доступа", show_alert: true });
@@ -306,7 +313,7 @@ async function handleAdminCallback(env, callback) {
       title: "✍️ КОНТЕНТ И ИДЕИ\n\nСоздание черновика: отправь команду\n/draft Заголовок | Текст публикации\n\nЧерновик сохранится в базе. Одобрение меняет только статус — публикации автоматически нет.",
     },
     "admin:events": {
-      title: "📅 АФИША И СОБЫТИЯ\n\nСоздание события: отправь команду\n/event Название | ГГГГ-ММ-ДД ЧЧ:ММ | Описание\n\nСобытие сохранится как черновик. Одобрение не публикует его автоматически.",
+      title: "📅 АФИША И СОБЫТИЯ\n\nСоздать: /event Название | ГГГГ-ММ-ДД ЧЧ:ММ | Описание\nИзменить: /event_edit ID | Новое название | ГГГГ-ММ-ДД ЧЧ:ММ | Новое описание\n\nПосле изменения событие снова станет черновиком и потребует одобрения. Одобрение не публикует его автоматически.",
     },
     "admin:requests": {
       title: "📩 ОБРАЩЕНИЯ ГОСТЕЙ",
@@ -397,6 +404,47 @@ async function handleMessage(env, message) {
     return;
   }
 
+  if (text.startsWith("/event_edit")) {
+    if (!isAdmin(env, message.from?.id)) {
+      await telegram(env, "sendMessage", { chat_id: chatId, text: "Редактировать события может только владелец." });
+      return;
+    }
+    const parts = text.slice("/event_edit".length).trim().split("|");
+    if (parts.length < 4) {
+      await telegram(env, "sendMessage", {
+        chat_id: chatId,
+        text: "Формат команды:\\n/event_edit ID | Новое название | ГГГГ-ММ-ДД ЧЧ:ММ | Новое описание",
+      });
+      return;
+    }
+    const id = Number(parts[0].trim());
+    const title = parts[1].trim();
+    const startsAt = parts[2].trim();
+    const description = parts.slice(3).join("|").trim();
+    if (!Number.isInteger(id) || id < 1 || !title || !description ||
+        !/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(startsAt) ||
+        title.length > 180 || description.length > 3000) {
+      await telegram(env, "sendMessage", {
+        chat_id: chatId,
+        text: "Проверь ID, дату, время и длину текста. Формат даты: 2026-12-25 19:00.",
+      });
+      return;
+    }
+    try {
+      const changes = await updateEvent(env, id, title, startsAt, description);
+      await telegram(env, "sendMessage", {
+        chat_id: chatId,
+        text: changes
+          ? `✏️ Событие #${id} обновлено и возвращено в черновики. Нужно одобрить его заново.`
+          : `Событие #${id} не найдено.`,
+        reply_markup: { inline_keyboard: [[{ text: "📂 Список событий", callback_data: "admin:events:list" }]] },
+      });
+    } catch (error) {
+      await telegram(env, "sendMessage", { chat_id: chatId, text: "Не удалось изменить событие. Проверь подключение D1." });
+    }
+    return;
+  }
+
   if (text.startsWith("/event")) {
     if (!isAdmin(env, message.from?.id)) {
       await telegram(env, "sendMessage", { chat_id: chatId, text: "Создавать события может только владелец." });
@@ -413,7 +461,7 @@ async function handleMessage(env, message) {
     const title = parts[0].trim();
     const startsAt = parts[1].trim();
     const description = parts.slice(2).join("|").trim();
-    if (!/^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}$/.test(startsAt) || title.length > 180 || description.length > 3000) {
+    if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(startsAt) || title.length > 180 || description.length > 3000) {
       await telegram(env, "sendMessage", { chat_id: chatId, text: "Проверь дату, время и длину текста. Формат даты: 2026-12-25 19:00." });
       return;
     }
