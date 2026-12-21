@@ -174,6 +174,109 @@ async function updateEventStatus(env, callback) {
   });
 }
 
+const VIBE_CHANNEL = "@VIBELOUNGE_KHIMKI";
+
+async function sendPublicationList(env, chatId) {
+  const [posts, events] = await Promise.all([
+    env.DB.prepare("SELECT id, title, body FROM content_ideas WHERE status = 'approved' ORDER BY id DESC LIMIT 10").all(),
+    env.DB.prepare("SELECT id, title, description, starts_at FROM events WHERE status = 'approved' ORDER BY starts_at ASC LIMIT 10").all(),
+  ]);
+
+  const items = [
+    ...(posts.results || []).map(item => ({ kind: "content", ...item })),
+    ...(events.results || []).map(item => ({ kind: "event", ...item })),
+  ];
+  if (!items.length) {
+    await telegram(env, "sendMessage", {
+      chat_id: chatId,
+      text: "Пока нет одобренных материалов для публикации. Сначала одобри черновик или событие.",
+      reply_markup: { inline_keyboard: [[{ text: "⬅️ В панель владельца", callback_data: "admin:home" }]] },
+    });
+    return;
+  }
+
+  for (const item of items) {
+    const isEvent = item.kind === "event";
+    const text = isEvent
+      ? `📅 Событие #${item.id}\n${item.title}\n${item.starts_at || "Дата не указана"}\n\n${item.description || ""}`
+      : `✍️ Материал #${item.id}\n${item.title}\n\n${item.body || ""}`;
+    await telegram(env, "sendMessage", {
+      chat_id: chatId,
+      text: text.slice(0, 3900),
+      reply_markup: { inline_keyboard: [[
+        { text: "👁 Предпросмотр", callback_data: `pub:${item.kind}:${item.id}:preview` },
+      ], [{ text: "⬅️ В публикации", callback_data: "admin:publish" }]] },
+    });
+  }
+}
+
+async function previewPublication(env, callback, kind, id) {
+  const table = kind === "content" ? "content_ideas" : "events";
+  const item = await env.DB.prepare(
+    `SELECT id, title, body, description, starts_at, status FROM ${table} WHERE id = ?`
+  ).bind(id).first();
+
+  if (!item || item.status !== "approved") {
+    await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Материал не найден или ещё не одобрен.", show_alert: true });
+    return;
+  }
+
+  const isEvent = kind === "event";
+  const publicationText = isEvent
+    ? `📅 ${item.title}\n\nДата и время: ${item.starts_at || "не указаны"}\n\n${item.description || ""}`
+    : `${item.title}\n\n${item.body || ""}`;
+
+  await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id });
+  await telegram(env, "sendMessage", {
+    chat_id: callback.message.chat.id,
+    text: `👁 ПРЕДПРОСМОТР ПУБЛИКАЦИИ\n\nКанал: ${VIBE_CHANNEL}\nТип: ${isEvent ? "Событие" : "Материал"}\nID: #${id}\n\n──────────────\n${publicationText.slice(0, 3500)}\n──────────────\n\nПроверь содержание и соответствие требованиям закона перед отправкой.`,
+    reply_markup: { inline_keyboard: [
+      [{ text: "🚀 Опубликовать", callback_data: `pub:${kind}:${id}:send` }],
+      [{ text: "❌ Отмена", callback_data: "admin:publish" }],
+    ] },
+  });
+}
+
+async function publishApprovedItem(env, callback, kind, id) {
+  if (!isAdmin(env, callback.from?.id)) {
+    await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Нет доступа", show_alert: true });
+    return;
+  }
+  const table = kind === "content" ? "content_ideas" : "events";
+  const item = await env.DB.prepare(
+    `SELECT id, title, body, description, starts_at, status FROM ${table} WHERE id = ?`
+  ).bind(id).first();
+
+  if (!item || item.status !== "approved") {
+    await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Материал не найден, уже опубликован или не одобрен.", show_alert: true });
+    return;
+  }
+
+  const isEvent = kind === "event";
+  const publicationText = isEvent
+    ? `📅 ${item.title}\n\nДата и время: ${item.starts_at || "не указаны"}\n\n${item.description || ""}`
+    : `${item.title}\n\n${item.body || ""}`;
+
+  try {
+    await telegram(env, "sendMessage", {
+      chat_id: VIBE_CHANNEL,
+      text: publicationText.slice(0, 4000),
+      link_preview_options: { is_disabled: false },
+    });
+    await env.DB.prepare(
+      `UPDATE ${table} SET status = 'published', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'approved'`
+    ).bind(id).run();
+    await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Опубликовано в канале VIBE." });
+    await telegram(env, "sendMessage", {
+      chat_id: callback.message.chat.id,
+      text: `✅ ${isEvent ? "Событие" : "Материал"} #${id} отправлен в ${VIBE_CHANNEL}.`,
+      reply_markup: { inline_keyboard: [[{ text: "📂 Другие публикации", callback_data: "admin:publish" }]] },
+    });
+  } catch (error) {
+    await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Не удалось опубликовать. Проверь права бота и канал.", show_alert: true });
+  }
+}
+
 async function sendRequestsList(env, chatId) {
   const rows = await env.DB.prepare(
     "SELECT id, telegram_id, message, status, created_at FROM guest_requests ORDER BY id DESC LIMIT 10"
@@ -266,7 +369,7 @@ function adminKeyboard() {
     inline_keyboard: [
       [{ text: "📊 Сводка", callback_data: "admin:summary" }],
       [{ text: "✍️ Контент и идеи", callback_data: "admin:content" }],
-      [{ text: "📅 Афиша и события", callback_data: "admin:events" }],
+      [{ text: "📅 Афиша и события", callback_data: "admin:events" }],\n      [{ text: "📢 Публикации", callback_data: "admin:publish" }],
       [{ text: "📩 Обращения гостей", callback_data: "admin:requests" }],
       [{ text: "⚙️ Настройки", callback_data: "admin:settings" }],
     ],
@@ -315,7 +418,7 @@ async function handleAdminCallback(env, callback) {
     "admin:events": {
       title: "📅 АФИША И СОБЫТИЯ\n\nСоздать: /event Название | ГГГГ-ММ-ДД ЧЧ:ММ | Описание\nИзменить: /event_edit ID | Новое название | ГГГГ-ММ-ДД ЧЧ:ММ | Новое описание\n\nПосле изменения событие снова станет черновиком и потребует одобрения. Одобрение не публикует его автоматически.",
     },
-    "admin:requests": {
+    "admin:publish": {\n      title: "📢 ПУБЛИКАЦИИ\\n\\nЗдесь собраны одобренные материалы и события. Выбери предпросмотр, проверь текст и нажми «Опубликовать» только после проверки.\\n\\nПубликуются только материалы со статусом «Одобрено владельцем»."\n    },\n    "admin:requests": {
       title: "📩 ОБРАЩЕНИЯ ГОСТЕЙ",
     },
     "admin:settings": {
@@ -325,6 +428,11 @@ async function handleAdminCallback(env, callback) {
 
   if (callback.data === "admin:home") {
     await sendAdminPanel(env, chatId);
+    return;
+  }
+
+  if (callback.data === "admin:publish") {
+    await sendPublicationList(env, chatId);
     return;
   }
 
@@ -360,6 +468,25 @@ async function handleAdminCallback(env, callback) {
 }
 
 async function handleCallback(env, callback) {
+  if (typeof callback.data === "string" && callback.data.startsWith("pub:")) {
+    if (!isAdmin(env, callback.from?.id)) {
+      await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Нет доступа", show_alert: true });
+      return;
+    }
+    const parts = callback.data.split(":");
+    const kind = parts[1];
+    const id = Number(parts[2]);
+    const action = parts[3];
+    if (!["content", "event"].includes(kind) || !Number.isInteger(id) || id < 1) return;
+    if (action === "preview") {
+      await previewPublication(env, callback, kind, id);
+      return;
+    }
+    if (action === "send") {
+      await publishApprovedItem(env, callback, kind, id);
+      return;
+    }
+  }
   if (typeof callback.data === "string" && callback.data.startsWith("req:")) {
     await updateRequestStatus(env, callback);
     return;
