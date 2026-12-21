@@ -46,6 +46,72 @@ async function recordGuestActivity(env, user, action, details = null) {
   ).bind(telegramId, action, details).run();
 }
 
+async function saveGuestRequest(env, message) {
+  const user = message.from || {};
+  const body = (message.text || "").trim();
+  const result = await env.DB.prepare(
+    "INSERT INTO guest_requests (telegram_id, request_type, message, status) VALUES (?, 'general', ?, 'new')"
+  ).bind(String(user.id), body).run();
+  const requestId = result.meta?.last_row_id;
+  const name = [user.first_name, user.last_name].filter(Boolean).join(" ") || "Без имени";
+  const username = user.username ? "@" + user.username : "не указан";
+  await telegram(env, "sendMessage", {
+    chat_id: env.ADMIN_TELEGRAM_ID,
+    text: `📩 Новое обращение VIBE #${requestId}\n\nГость: ${name}\nTelegram: ${username}\nID: ${user.id}\n\n${body}`,
+  });
+  return requestId;
+}
+
+async function sendRequestsList(env, chatId) {
+  const rows = await env.DB.prepare(
+    "SELECT id, telegram_id, message, status, created_at FROM guest_requests ORDER BY id DESC LIMIT 10"
+  ).all();
+  if (!rows.results?.length) {
+    await telegram(env, "sendMessage", {
+      chat_id: chatId,
+      text: "📩 Обращений пока нет.",
+      reply_markup: { inline_keyboard: [[{ text: "⬅️ В панель владельца", callback_data: "admin:home" }]] },
+    });
+    return;
+  }
+  for (const item of rows.results) {
+    const status = item.status === "new" ? "Новое" : item.status === "in_progress" ? "В работе" : "Закрыто";
+    const shortMessage = item.message.length > 700 ? item.message.slice(0, 700) + "…" : item.message;
+    await telegram(env, "sendMessage", {
+      chat_id: chatId,
+      text: `📩 Обращение #${item.id}\nСтатус: ${status}\nГость ID: ${item.telegram_id}\n\n${shortMessage}`,
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: "🟡 В работу", callback_data: `req:${item.id}:in_progress` },
+            { text: "🟢 Закрыть", callback_data: `req:${item.id}:closed` },
+          ],
+          [{ text: "⬅️ В панель владельца", callback_data: "admin:home" }],
+        ],
+      },
+    });
+  }
+}
+
+async function updateRequestStatus(env, callback) {
+  if (!isAdmin(env, callback.from?.id)) {
+    await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Нет доступа", show_alert: true });
+    return;
+  }
+  const parts = (callback.data || "").split(":");
+  const requestId = Number(parts[1]);
+  const status = parts[2];
+  if (!Number.isInteger(requestId) || !["in_progress", "closed"].includes(status)) return;
+  await env.DB.prepare(
+    "UPDATE guest_requests SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
+  ).bind(status, requestId).run();
+  await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: status === "closed" ? "Обращение закрыто" : "Взято в работу" });
+  await telegram(env, "sendMessage", {
+    chat_id: callback.message.chat.id,
+    text: `Обращение #${requestId}: ${status === "closed" ? "закрыто" : "в работе"}.`,
+  });
+}
+
 async function getRealSummary(env) {
   if (!env.DB) {
     return "📊 СВОДКА VIBE\\n\\nБаза данных пока не подключена к Worker.";
@@ -138,7 +204,7 @@ async function handleAdminCallback(env, callback) {
       title: "📅 АФИША И СОБЫТИЯ\n\nЗдесь будет управление календарём мероприятий VIBE и текстами анонсов.\n\nПубликации пока не выполняются.",
     },
     "admin:requests": {
-      title: "📩 ОБРАЩЕНИЯ ГОСТЕЙ\n\nРаздел подготовлен. Следующим этапом добавим сохранение обращений и ответы из панели владельца.",
+      title: "📩 ОБРАЩЕНИЯ ГОСТЕЙ",
     },
     "admin:settings": {
       title: "⚙️ НАСТРОЙКИ\n\nДоступ владельца проверяется по Telegram ID.\nВнешние действия должны проходить через подтверждение.",
@@ -147,6 +213,11 @@ async function handleAdminCallback(env, callback) {
 
   if (callback.data === "admin:home") {
     await sendAdminPanel(env, chatId);
+    return;
+  }
+
+  if (callback.data === "admin:requests") {
+    await sendRequestsList(env, chatId);
     return;
   }
 
@@ -163,6 +234,10 @@ async function handleAdminCallback(env, callback) {
 }
 
 async function handleCallback(env, callback) {
+  if (typeof callback.data === "string" && callback.data.startsWith("req:")) {
+    await updateRequestStatus(env, callback);
+    return;
+  }
   if (typeof callback.data === "string" && callback.data.startsWith("admin:")) {
     await handleAdminCallback(env, callback);
     return;
@@ -216,11 +291,28 @@ async function handleMessage(env, message) {
     return;
   }
 
-  await telegram(env, "sendMessage", {
-    chat_id: chatId,
-    text: "Получил сообщение. Выберите раздел в меню или напишите, с чем помочь.",
-    reply_markup: guestKeyboard(),
-  });
+  if (!env.DB) {
+    await telegram(env, "sendMessage", {
+      chat_id: chatId,
+      text: "Сейчас не получается сохранить обращение. Попробуйте немного позже.",
+    });
+    return;
+  }
+
+  try {
+    const requestId = await saveGuestRequest(env, message);
+    await recordGuestActivity(env, message.from, "guest_request", String(requestId));
+    await telegram(env, "sendMessage", {
+      chat_id: chatId,
+      text: "Спасибо! Обращение передано команде VIBE. Мы свяжемся с вами, когда сможем ответить.",
+      reply_markup: guestKeyboard(),
+    });
+  } catch (error) {
+    await telegram(env, "sendMessage", {
+      chat_id: chatId,
+      text: "Не удалось передать сообщение. Попробуйте ещё раз чуть позже.",
+    });
+  }
 }
 
 export default {
