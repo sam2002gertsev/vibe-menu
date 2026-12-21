@@ -109,6 +109,13 @@ export default {
       return json({ ok: false, error: "Not found" }, 404);
     }
 
+    if (!env.WEBHOOK_SECRET) {
+      return json({ ok: false, error: "Webhook secret is not configured" }, 503);
+    }
+    if (request.headers.get("X-Telegram-Bot-Api-Secret-Token") !== env.WEBHOOK_SECRET) {
+      return json({ ok: false, error: "Unauthorized" }, 401);
+    }
+
     try {
       const update = await request.json();
 
