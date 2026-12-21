@@ -99,7 +99,6 @@ async function sendContentList(env, chatId) {
 
 async function updateContentStatus(env, callback) {
   if (!isAdmin(env, callback.from?.id)) {
-    await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Нет доступа", show_alert: true });
     return;
   }
   const parts = (callback.data || "").split(":");
@@ -108,7 +107,6 @@ async function updateContentStatus(env, callback) {
   await env.DB.prepare(
     "UPDATE content_ideas SET status = 'approved', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'draft'"
   ).bind(id).run();
-  await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Черновик одобрен" });
   await telegram(env, "sendMessage", {
     chat_id: callback.message.chat.id,
     text: `Черновик #${id} одобрен. Он сохранён, но не опубликован.`,
@@ -158,7 +156,6 @@ async function updateEvent(env, id, title, startsAt, description) {
 
 async function updateEventStatus(env, callback) {
   if (!isAdmin(env, callback.from?.id)) {
-    await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Нет доступа", show_alert: true });
     return;
   }
   const parts = (callback.data || "").split(":");
@@ -167,7 +164,6 @@ async function updateEventStatus(env, callback) {
   await env.DB.prepare(
     "UPDATE events SET status = 'approved', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'draft'"
   ).bind(id).run();
-  await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Событие одобрено" });
   await telegram(env, "sendMessage", {
     chat_id: callback.message.chat.id,
     text: `Событие #${id} одобрено. Оно сохранено, но нигде не опубликовано.`,
@@ -217,7 +213,6 @@ async function previewPublication(env, callback, kind, id) {
   ).bind(id).first();
 
   if (!item || item.status !== "approved") {
-    await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Материал не найден или ещё не одобрен.", show_alert: true });
     return;
   }
 
@@ -238,7 +233,6 @@ async function previewPublication(env, callback, kind, id) {
 
 async function publishApprovedItem(env, callback, kind, id) {
   if (!isAdmin(env, callback.from?.id)) {
-    await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Нет доступа", show_alert: true });
     return;
   }
   const table = kind === "content" ? "content_ideas" : "events";
@@ -247,7 +241,6 @@ async function publishApprovedItem(env, callback, kind, id) {
   ).bind(id).first();
 
   if (!item || item.status !== "approved") {
-    await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Материал не найден, уже опубликован или не одобрен.", show_alert: true });
     return;
   }
 
@@ -265,14 +258,12 @@ async function publishApprovedItem(env, callback, kind, id) {
     await env.DB.prepare(
       `UPDATE ${table} SET status = 'published', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'approved'`
     ).bind(id).run();
-    await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Опубликовано в канале VIBE." });
     await telegram(env, "sendMessage", {
       chat_id: callback.message.chat.id,
       text: `✅ ${isEvent ? "Событие" : "Материал"} #${id} отправлен в ${VIBE_CHANNEL}.`,
       reply_markup: { inline_keyboard: [[{ text: "📂 Другие публикации", callback_data: "admin:publish" }]] },
     });
   } catch (error) {
-    await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Не удалось опубликовать. Проверь права бота и канал.", show_alert: true });
   }
 }
 
@@ -309,7 +300,6 @@ async function sendRequestsList(env, chatId) {
 
 async function updateRequestStatus(env, callback) {
   if (!isAdmin(env, callback.from?.id)) {
-    await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Нет доступа", show_alert: true });
     return;
   }
   const parts = (callback.data || "").split(":");
@@ -319,7 +309,6 @@ async function updateRequestStatus(env, callback) {
   await env.DB.prepare(
     "UPDATE guest_requests SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?"
   ).bind(status, requestId).run();
-  await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: status === "closed" ? "Обращение закрыто" : "Взято в работу" });
   await telegram(env, "sendMessage", {
     chat_id: callback.message.chat.id,
     text: `Обращение #${requestId}: ${status === "closed" ? "закрыто" : "в работе"}.`,
@@ -405,8 +394,7 @@ async function handleAdminCallback(env, callback) {
     return;
   }
 
-  await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id });
-  await recordGuestActivity(env, callback.from, "admin_callback", callback.data || null);
+  try { await recordGuestActivity(env, callback.from, "admin_callback", callback.data || null); } catch (error) { console.error("admin activity logging failed", error); }
 
   const pages = {
     "admin:summary": {
@@ -471,6 +459,8 @@ async function handleAdminCallback(env, callback) {
 }
 
 async function handleCallback(env, callback) {
+  // Acknowledge every button immediately; database work must not keep Telegram spinners running.
+  try { await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id }); } catch (error) { console.error("callback acknowledgement failed", error); }
   if (typeof callback.data === "string" && callback.data.startsWith("pub:")) {
     if (!isAdmin(env, callback.from?.id)) {
       await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Нет доступа", show_alert: true });
@@ -482,7 +472,6 @@ async function handleCallback(env, callback) {
     const action = parts[3];
     if (!["content", "event"].includes(kind) || !Number.isInteger(id) || id < 1) return;
     if (action === "preview") {
-      await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id });
       await previewPublication(env, callback, kind, id);
       return;
     }
@@ -510,7 +499,7 @@ async function handleCallback(env, callback) {
 
   const chatId = callback.message?.chat?.id;
   if (!chatId) return;
-  await recordGuestActivity(env, callback.from, "guest_callback", callback.data || null);
+  try { await recordGuestActivity(env, callback.from, "guest_callback", callback.data || null); } catch (error) { console.error("guest activity logging failed", error); }
 
   const answer = {
     "guest:events": "Афиша сейчас готовится. Скоро здесь появится расписание событий VIBE.",
@@ -518,7 +507,6 @@ async function handleCallback(env, callback) {
     "guest:contact": "Напишите сюда свой вопрос — команда VIBE сможет с вами связаться.",
   }[callback.data];
 
-  await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id });
   if (answer) {
     await telegram(env, "sendMessage", { chat_id: chatId, text: answer });
   }
@@ -717,7 +705,8 @@ export default {
 
       return json({ ok: true });
     } catch (error) {
-      // Do not log request bodies or secrets; Telegram retries failed webhook deliveries.
+      // Log the failure without exposing request bodies or secrets.
+      console.error("VIBE PROMOTER webhook processing failed", error);
       return json({ ok: false, error: "Webhook processing failed" }, 500);
     }
   },
