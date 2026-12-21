@@ -19,6 +19,7 @@
 
 - `BOT_TOKEN` — секрет Telegram Bot API токена.
 - `ADMIN_TELEGRAM_ID` — Telegram ID владельца/администратора.
+- `WEBHOOK_SECRET` — секрет проверки подлинности запросов Telegram webhook.
 - `VIBE_PUBLIC_INFO` — необязательный текст справочной информации, который можно задать в настройках Worker.
 
 ## Локальная проверка
