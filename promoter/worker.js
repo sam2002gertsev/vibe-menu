@@ -226,7 +226,6 @@ async function previewPublication(env, callback, kind, id) {
     ? `📅 ${item.title}\n\nДата и время: ${item.starts_at || "не указаны"}\n\n${item.description || ""}`
     : `${item.title}\n\n${item.body || ""}`;
 
-  await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id });
   await telegram(env, "sendMessage", {
     chat_id: callback.message.chat.id,
     text: `👁 ПРЕДПРОСМОТР ПУБЛИКАЦИИ\n\nКанал: ${VIBE_CHANNEL}\nТип: ${isEvent ? "Событие" : "Материал"}\nID: #${id}\n\n──────────────\n${publicationText.slice(0, 3500)}\n──────────────\n\nПроверь содержание и соответствие требованиям закона перед отправкой.`,
@@ -483,6 +482,7 @@ async function handleCallback(env, callback) {
     const action = parts[3];
     if (!["content", "event"].includes(kind) || !Number.isInteger(id) || id < 1) return;
     if (action === "preview") {
+      await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id });
       await previewPublication(env, callback, kind, id);
       return;
     }
