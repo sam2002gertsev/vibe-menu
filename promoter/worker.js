@@ -124,10 +124,11 @@ async function handleAdminCallback(env, callback) {
   }
 
   await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id });
+  await recordGuestActivity(env, callback.from, "admin_callback", callback.data || null);
 
   const pages = {
     "admin:summary": {
-      title: "📊 СВОДКА VIBE\n\nБот запущен и принимает сообщения.\n\nПодключение статистики посещений, выручки и обращений — следующий этап. Сейчас эти показатели не подключены, поэтому цифры не выдумываем.",
+      title: await getRealSummary(env),
     },
     "admin:content": {
       title: "✍️ КОНТЕНТ И ИДЕИ\n\nЗдесь будет рабочее место для контент-плана, идей и черновиков.\n\nНа следующем этапе добавим создание черновиков и твоё подтверждение перед публикацией.",
@@ -168,6 +169,7 @@ async function handleCallback(env, callback) {
 
   const chatId = callback.message?.chat?.id;
   if (!chatId) return;
+  await recordGuestActivity(env, callback.from, "guest_callback", callback.data || null);
 
   const answer = {
     "guest:events": "Афиша сейчас готовится. Скоро здесь появится расписание событий VIBE.",
@@ -185,6 +187,7 @@ async function handleMessage(env, message) {
   const chatId = message.chat?.id;
   const text = (message.text || "").trim();
   if (!chatId || !text) return;
+  await recordGuestActivity(env, message.from, "message", text.startsWith("/") ? text.split(" ")[0] : "text_message");
 
   if (text === "/start" || text.startsWith("/start ")) {
     await sendGuestStart(env, chatId, message.from?.first_name || "");
