@@ -23,7 +23,51 @@ async function telegram(env, method, payload) {
   return result;
 }
 
-function isAdmin(env, userId) {
+
+async function recordGuestActivity(env, user, action, details = null) {
+  if (!env.DB || !user?.id) return;
+
+  const telegramId = String(user.id);
+  const username = user.username || null;
+  const firstName = user.first_name || null;
+
+  await env.DB.prepare(
+    `INSERT INTO guests (telegram_id, username, first_name, created_at, last_seen_at)
+     VALUES (?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+     ON CONFLICT(telegram_id) DO UPDATE SET
+       username = excluded.username,
+       first_name = excluded.first_name,
+       last_seen_at = CURRENT_TIMESTAMP`
+  ).bind(telegramId, username, firstName).run();
+
+  await env.DB.prepare(
+    `INSERT INTO activity_logs (telegram_id, action, details)
+     VALUES (?, ?, ?)`
+  ).bind(telegramId, action, details).run();
+}
+
+async function getRealSummary(env) {
+  if (!env.DB) {
+    return "📊 СВОДКА VIBE\\n\\nБаза данных пока не подключена к Worker.";
+  }
+
+  const [guests, today, activity] = await Promise.all([
+    env.DB.prepare("SELECT COUNT(*) AS count FROM guests").first(),
+    env.DB.prepare("SELECT COUNT(*) AS count FROM guests WHERE date(created_at) = date('now')").first(),
+    env.DB.prepare("SELECT COUNT(*) AS count FROM activity_logs WHERE date(created_at) = date('now')").first(),
+  ]);
+
+  return [
+    "📊 СВОДКА VIBE",
+    "",
+    `Всего пользователей бота: ${guests?.count ?? 0}`,
+    `Новых пользователей сегодня: ${today?.count ?? 0}`,
+    `Действий сегодня: ${activity?.count ?? 0}`,
+    "",
+    "Выручка и посещения заведения пока не подключены к источнику данных.",
+  ].join("\\n");
+}
+\nfunction isAdmin(env, userId) {
   return Boolean(env.ADMIN_TELEGRAM_ID) &&
     String(userId) === String(env.ADMIN_TELEGRAM_ID);
 }
@@ -180,7 +224,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/") {
-      return json({ ok: true, service: "VIBE PROMOTER", mode: "admin-panel-v1" });
+      return json({ ok: true, service: "VIBE PROMOTER", mode: "d1-guest-tracking-v1" });
     }
 
     if (request.method !== "POST" || url.pathname !== "/telegram") {
