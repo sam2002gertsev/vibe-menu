@@ -115,6 +115,58 @@ async function updateContentStatus(env, callback) {
   });
 }
 
+async function saveEvent(env, title, startsAt, description) {
+  const result = await env.DB.prepare(
+    "INSERT INTO events (title, description, starts_at, status) VALUES (?, ?, ?, 'draft')"
+  ).bind(title, description, startsAt).run();
+  return result.meta?.last_row_id;
+}
+
+async function sendEventsList(env, chatId) {
+  const rows = await env.DB.prepare(
+    "SELECT id, title, description, starts_at, status FROM events ORDER BY id DESC LIMIT 10"
+  ).all();
+  if (!rows.results?.length) {
+    await telegram(env, "sendMessage", {
+      chat_id: chatId,
+      text: "Событий пока нет. Создай первое командой:\n/event Название | ГГГГ-ММ-ДД ЧЧ:ММ | Описание",
+      reply_markup: { inline_keyboard: [[{ text: "⬅️ В панель владельца", callback_data: "admin:home" }]] },
+    });
+    return;
+  }
+  for (const item of rows.results) {
+    const status = item.status === "approved" ? "Одобрено владельцем" : item.status === "published" ? "Опубликовано" : "Черновик";
+    await telegram(env, "sendMessage", {
+      chat_id: chatId,
+      text: `📅 Событие #${item.id}\nСтатус: ${status}\nДата и время: ${item.starts_at || "не указаны"}\n\n${item.title}\n\n${item.description || ""}`,
+      reply_markup: {
+        inline_keyboard: [
+          ...(item.status === "draft" ? [[{ text: "✅ Одобрить событие", callback_data: `event:approve:${item.id}` }]] : []),
+          [{ text: "⬅️ В афишу и события", callback_data: "admin:events" }],
+        ],
+      },
+    });
+  }
+}
+
+async function updateEventStatus(env, callback) {
+  if (!isAdmin(env, callback.from?.id)) {
+    await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Нет доступа", show_alert: true });
+    return;
+  }
+  const parts = (callback.data || "").split(":");
+  const id = Number(parts[2]);
+  if (!Number.isInteger(id) || parts[1] !== "approve") return;
+  await env.DB.prepare(
+    "UPDATE events SET status = 'approved', updated_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'draft'"
+  ).bind(id).run();
+  await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id, text: "Событие одобрено" });
+  await telegram(env, "sendMessage", {
+    chat_id: callback.message.chat.id,
+    text: `Событие #${id} одобрено. Оно сохранено, но нигде не опубликовано.`,
+  });
+}
+
 async function sendRequestsList(env, chatId) {
   const rows = await env.DB.prepare(
     "SELECT id, telegram_id, message, status, created_at FROM guest_requests ORDER BY id DESC LIMIT 10"
@@ -254,7 +306,7 @@ async function handleAdminCallback(env, callback) {
       title: "✍️ КОНТЕНТ И ИДЕИ\n\nСоздание черновика: отправь команду\n/draft Заголовок | Текст публикации\n\nЧерновик сохранится в базе. Одобрение меняет только статус — публикации автоматически нет.",
     },
     "admin:events": {
-      title: "📅 АФИША И СОБЫТИЯ\n\nЗдесь будет управление календарём мероприятий VIBE и текстами анонсов.\n\nПубликации пока не выполняются.",
+      title: "📅 АФИША И СОБЫТИЯ\n\nСоздание события: отправь команду\n/event Название | ГГГГ-ММ-ДД ЧЧ:ММ | Описание\n\nСобытие сохранится как черновик. Одобрение не публикует его автоматически.",
     },
     "admin:requests": {
       title: "📩 ОБРАЩЕНИЯ ГОСТЕЙ",
@@ -279,6 +331,11 @@ async function handleAdminCallback(env, callback) {
     return;
   }
 
+  if (callback.data === "admin:events:list") {
+    await sendEventsList(env, chatId);
+    return;
+  }
+
   const page = pages[callback.data];
   if (page) {
     await telegram(env, "sendMessage", {
@@ -287,6 +344,7 @@ async function handleAdminCallback(env, callback) {
       reply_markup: {
         inline_keyboard: [
           ...(callback.data === "admin:content" ? [[{ text: "📂 Мои черновики", callback_data: "admin:content:list" }]] : []),
+          ...(callback.data === "admin:events" ? [[{ text: "📂 Список событий", callback_data: "admin:events:list" }]] : []),
           [{ text: "⬅️ В панель владельца", callback_data: "admin:home" }],
         ],
       },
@@ -301,6 +359,10 @@ async function handleCallback(env, callback) {
   }
   if (typeof callback.data === "string" && callback.data.startsWith("content:")) {
     await updateContentStatus(env, callback);
+    return;
+  }
+  if (typeof callback.data === "string" && callback.data.startsWith("event:")) {
+    await updateEventStatus(env, callback);
     return;
   }
   if (typeof callback.data === "string" && callback.data.startsWith("admin:")) {
@@ -332,6 +394,39 @@ async function handleMessage(env, message) {
 
   if (text === "/start" || text.startsWith("/start ")) {
     await sendGuestStart(env, chatId, message.from?.first_name || "");
+    return;
+  }
+
+  if (text.startsWith("/event")) {
+    if (!isAdmin(env, message.from?.id)) {
+      await telegram(env, "sendMessage", { chat_id: chatId, text: "Создавать события может только владелец." });
+      return;
+    }
+    const parts = text.slice(6).trim().split("|");
+    if (parts.length < 3 || !parts[0].trim() || !parts[1].trim() || !parts.slice(2).join("|").trim()) {
+      await telegram(env, "sendMessage", {
+        chat_id: chatId,
+        text: "Формат команды:\n/event Название | ГГГГ-ММ-ДД ЧЧ:ММ | Описание",
+      });
+      return;
+    }
+    const title = parts[0].trim();
+    const startsAt = parts[1].trim();
+    const description = parts.slice(2).join("|").trim();
+    if (!/^\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}$/.test(startsAt) || title.length > 180 || description.length > 3000) {
+      await telegram(env, "sendMessage", { chat_id: chatId, text: "Проверь дату, время и длину текста. Формат даты: 2026-12-25 19:00." });
+      return;
+    }
+    try {
+      const id = await saveEvent(env, title, startsAt, description);
+      await telegram(env, "sendMessage", {
+        chat_id: chatId,
+        text: `✅ Событие #${id} сохранено как черновик. Оно ещё не одобрено и нигде не опубликовано.`,
+        reply_markup: { inline_keyboard: [[{ text: "📂 Открыть список событий", callback_data: "admin:events:list" }]] },
+      });
+    } catch (error) {
+      await telegram(env, "sendMessage", { chat_id: chatId, text: "Не удалось сохранить событие. Проверь подключение D1." });
+    }
     return;
   }
 
