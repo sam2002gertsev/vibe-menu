@@ -1,0 +1,6 @@
+name = "vibe-promoter"
+main = "promoter/worker.js"
+compatibility_date = "2026-12-21"
+
+[ observability.logs ]
+enabled = true
