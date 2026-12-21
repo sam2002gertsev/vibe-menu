@@ -67,7 +67,8 @@ async function getRealSummary(env) {
     "Выручка и посещения заведения пока не подключены к источнику данных.",
   ].join("\n");
 }
-\nfunction isAdmin(env, userId) {
+
+function isAdmin(env, userId) {
   return Boolean(env.ADMIN_TELEGRAM_ID) &&
     String(userId) === String(env.ADMIN_TELEGRAM_ID);
 }
