@@ -23,12 +23,29 @@ async function telegram(env, method, payload) {
   return result;
 }
 
+function isAdmin(env, userId) {
+  return Boolean(env.ADMIN_TELEGRAM_ID) &&
+    String(userId) === String(env.ADMIN_TELEGRAM_ID);
+}
+
 function guestKeyboard() {
   return {
     inline_keyboard: [
       [{ text: "Афиша", callback_data: "guest:events" }],
       [{ text: "Адрес и часы работы", callback_data: "guest:info" }],
       [{ text: "Связаться с VIBE", callback_data: "guest:contact" }],
+    ],
+  };
+}
+
+function adminKeyboard() {
+  return {
+    inline_keyboard: [
+      [{ text: "📊 Сводка", callback_data: "admin:summary" }],
+      [{ text: "✍️ Контент и идеи", callback_data: "admin:content" }],
+      [{ text: "📅 Афиша и события", callback_data: "admin:events" }],
+      [{ text: "📩 Обращения гостей", callback_data: "admin:requests" }],
+      [{ text: "⚙️ Настройки", callback_data: "admin:settings" }],
     ],
   };
 }
@@ -42,7 +59,69 @@ async function sendGuestStart(env, chatId, firstName = "") {
   });
 }
 
+async function sendAdminPanel(env, chatId) {
+  await telegram(env, "sendMessage", {
+    chat_id: chatId,
+    text: "VIBE PROMOTER — панель владельца\n\nВыбери нужный раздел. Пока это первый рабочий интерфейс: публикации и другие внешние действия без твоего подтверждения выполняться не будут.",
+    reply_markup: adminKeyboard(),
+  });
+}
+
+async function handleAdminCallback(env, callback) {
+  const chatId = callback.message?.chat?.id;
+
+  if (!isAdmin(env, callback.from?.id)) {
+    await telegram(env, "answerCallbackQuery", {
+      callback_query_id: callback.id,
+      text: "Нет доступа",
+      show_alert: true,
+    });
+    return;
+  }
+
+  await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id });
+
+  const pages = {
+    "admin:summary": {
+      title: "📊 СВОДКА VIBE\n\nБот запущен и принимает сообщения.\n\nПодключение статистики посещений, выручки и обращений — следующий этап. Сейчас эти показатели не подключены, поэтому цифры не выдумываем.",
+    },
+    "admin:content": {
+      title: "✍️ КОНТЕНТ И ИДЕИ\n\nЗдесь будет рабочее место для контент-плана, идей и черновиков.\n\nНа следующем этапе добавим создание черновиков и твоё подтверждение перед публикацией.",
+    },
+    "admin:events": {
+      title: "📅 АФИША И СОБЫТИЯ\n\nЗдесь будет управление календарём мероприятий VIBE и текстами анонсов.\n\nПубликации пока не выполняются.",
+    },
+    "admin:requests": {
+      title: "📩 ОБРАЩЕНИЯ ГОСТЕЙ\n\nРаздел подготовлен. Следующим этапом добавим сохранение обращений и ответы из панели владельца.",
+    },
+    "admin:settings": {
+      title: "⚙️ НАСТРОЙКИ\n\nДоступ владельца проверяется по Telegram ID.\nВнешние действия должны проходить через подтверждение.",
+    },
+  };
+
+  if (callback.data === "admin:home") {
+    await sendAdminPanel(env, chatId);
+    return;
+  }
+
+  const page = pages[callback.data];
+  if (page) {
+    await telegram(env, "sendMessage", {
+      chat_id: chatId,
+      text: page.title,
+      reply_markup: {
+        inline_keyboard: [[{ text: "⬅️ В панель владельца", callback_data: "admin:home" }]],
+      },
+    });
+  }
+}
+
 async function handleCallback(env, callback) {
+  if (typeof callback.data === "string" && callback.data.startsWith("admin:")) {
+    await handleAdminCallback(env, callback);
+    return;
+  }
+
   const chatId = callback.message?.chat?.id;
   if (!chatId) return;
 
@@ -52,8 +131,8 @@ async function handleCallback(env, callback) {
     "guest:contact": "Напишите сюда свой вопрос — команда VIBE сможет с вами связаться.",
   }[callback.data];
 
+  await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id });
   if (answer) {
-    await telegram(env, "answerCallbackQuery", { callback_query_id: callback.id });
     await telegram(env, "sendMessage", { chat_id: chatId, text: answer });
   }
 }
@@ -78,15 +157,14 @@ async function handleMessage(env, message) {
   }
 
   if (text === "/admin") {
-    const isAdmin = env.ADMIN_TELEGRAM_ID &&
-      String(message.from?.id) === String(env.ADMIN_TELEGRAM_ID);
-
-    await telegram(env, "sendMessage", {
-      chat_id: chatId,
-      text: isAdmin
-        ? "Панель управляющего подключим следующим этапом. Сейчас доступ ограничен и проверен."
-        : "Эта команда доступна только управляющему.",
-    });
+    if (!isAdmin(env, message.from?.id)) {
+      await telegram(env, "sendMessage", {
+        chat_id: chatId,
+        text: "Эта команда доступна только владельцу.",
+      });
+      return;
+    }
+    await sendAdminPanel(env, chatId);
     return;
   }
 
@@ -102,7 +180,7 @@ export default {
     const url = new URL(request.url);
 
     if (request.method === "GET" && url.pathname === "/") {
-      return json({ ok: true, service: "VIBE PROMOTER", mode: "scaffold" });
+      return json({ ok: true, service: "VIBE PROMOTER", mode: "admin-panel-v1" });
     }
 
     if (request.method !== "POST" || url.pathname !== "/telegram") {
