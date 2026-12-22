@@ -712,7 +712,7 @@ export default {
       return json({ ok: true });
     } catch (error) {
       // Log the failure without exposing request bodies or secrets.
-      console.error("VIBE PROMOTER webhook processing failed", error);
+      console.error("VIBE PROMOTER webhook processing failed", { name: error?.name, message: error?.message, stack: error?.stack });
       return json({ ok: false, error: "Webhook processing failed" }, 500);
     }
   },
