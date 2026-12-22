@@ -208,8 +208,11 @@ async function sendPublicationList(env, chatId) {
 
 async function previewPublication(env, callback, kind, id) {
   const table = kind === "content" ? "content_ideas" : "events";
+  const columns = kind === "content"
+    ? "id, title, body, status"
+    : "id, title, description, starts_at, status";
   const item = await env.DB.prepare(
-    `SELECT id, title, body, description, starts_at, status FROM ${table} WHERE id = ?`
+    `SELECT ${columns} FROM ${table} WHERE id = ?`
   ).bind(id).first();
 
   if (!item || item.status !== "approved") {
@@ -236,8 +239,11 @@ async function publishApprovedItem(env, callback, kind, id) {
     return;
   }
   const table = kind === "content" ? "content_ideas" : "events";
+  const columns = kind === "content"
+    ? "id, title, body, status"
+    : "id, title, description, starts_at, status";
   const item = await env.DB.prepare(
-    `SELECT id, title, body, description, starts_at, status FROM ${table} WHERE id = ?`
+    `SELECT ${columns} FROM ${table} WHERE id = ?`
   ).bind(id).first();
 
   if (!item || item.status !== "approved") {
